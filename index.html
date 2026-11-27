@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>نظام متابعة حسابات الأكاديمية</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- Loading Screen -->
+<div id="loadingScreen" class="loading-screen">
+  <div class="spinner"></div>
+  <div>جارٍ التحميل ...</div>
+</div>
+
+<!-- Role Selection Screen -->
+<div id="roleSelectScreen" class="role-select-screen" style="display:none">
+  <div class="role-select-inner">
+    <div style="font-size:3rem;margin-bottom:12px">🎓</div>
+    <h1 class="role-title">نظام متابعة حسابات الأكاديمية</h1>
+    <p class="role-subtitle">اختر منصبك للمتابعة</p>
+    <div class="role-cards">
+      <div class="role-card supervisor" onclick="requestRole('supervisor')">
+        <div class="role-icon">👨‍🏫</div>
+        <div class="role-name">المشرف</div>
+        <div class="role-desc">إدارة الحصص اليومية للطلاب</div>
+      </div>
+      <div class="role-card manager" onclick="requestRole('manager')">
+        <div class="role-icon">💼</div>
+        <div class="role-name">المدير</div>
+        <div class="role-desc">إدارة كاملة </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- App -->
+<div id="appRoot" style="display:none">
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="logo">
+        <div class="logo-icon">🎓</div>
+        <div>نظام متابعة الأكاديمية</div>
+        <span class="role-badge" id="roleBadge">مشرف</span>
+      </div>
+      <div class="header-actions" id="headerActions"></div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Supervisor View -->
+    <section id="adminView" class="view">
+      <div class="stats-card">
+        <div class="stats-label">📊 إجمالي الحصص المدروسة هذا الشهر (جميع الطلاب)</div>
+        <div class="stats-value" id="adminMonthlyTotal">0</div>
+      </div>
+      <div class="search-wrap">
+        <input type="text" class="search-input" id="searchInput" placeholder="🔍 ابحث باسم الطالب...">
+      </div>
+      <div class="filter-tabs" id="filterTabs">
+        <button class="filter-tab active" data-filter="all">الكل</button>
+        <button class="filter-tab" data-filter="prepaid">المقدمون</button>
+        <button class="filter-tab" data-filter="deferred">المؤجلون</button>
+      </div>
+      <div id="studentsGrid" class="students-grid"></div>
+    </section>
+
+    <!-- Manager View -->
+    <section id="managerView" class="view">
+      <div class="stats-card" style="margin-bottom:10px">
+        <div class="stats-label">📊 إجمالي الحصص المدروسة هذا الشهر</div>
+        <div class="stats-value" id="managerMonthlyTotal">0</div>
+      </div>
+
+      <div class="stats-card" style="border-color:rgba(212,175,55,.3)">
+        <div class="stats-label">💰 إجمالي المستحقات المالية (المؤجلون فقط)</div>
+        <div class="stats-value gold" id="managerTotalRevenue">0</div>
+        <div class="form-hint" id="managerRevenueBreakdown" style="margin-top:8px"></div>
+      </div>
+
+      <div class="card manager-section">
+        <div class="section-title">➕ إضافة طالب جديد</div>
+        <form id="addStudentForm">
+          <div class="form-grid two-col">
+            <div class="form-group">
+              <label class="form-label">اسم الطالب</label>
+              <input type="text" class="form-input" id="newName" required placeholder="الاسم الكامل">
+            </div>
+            <div class="form-group">
+              <label class="form-label">رقم الهاتف</label>
+              <input type="tel" class="form-input" id="newPhone" placeholder="0xxxxxxxxx">
+            </div>
+            <div class="form-group">
+              <label class="form-label">سعر الحصة (ر.س)</label>
+              <input type="number" class="form-input" id="newPrice" required min="0" step="0.5" placeholder="0">
+            </div>
+            <div class="form-group">
+              <label class="form-label">نوع الدفع</label>
+              <select class="form-select" id="newType">
+                <option value="deferred">مؤجل</option>
+                <option value="prepaid">مقدم</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-group" id="prepaidSessionsGroup" style="margin-top:12px;display:none">
+            <label class="form-label">عدد الحصص المشتراة</label>
+            <input type="number" class="form-input" id="newPrepaidSessions" min="1" placeholder="مثال: 10">
+          </div>
+          <button type="submit" class="btn btn-primary" style="margin-top:14px;width:100%;justify-content:center">إضافة الطالب</button>
+        </form>
+      </div>
+
+      <div class="card manager-section">
+        <div class="section-title">🔄 تصفير عدادات الطلاب المؤجلين</div>
+        <div class="note" style="margin-bottom:12px">
+          <span class="note-icon">⚠️</span>
+          <span>التصفير الجماعي متاح للطلاب المؤجلين فقط. الطلاب المقدمون لا يمكن تصفيرهم جماعياً.</span>
+        </div>
+        <button class="btn btn-outline" id="resetAllDeferredBtn" style="width:100%;justify-content:center">
+          🔄 تصفير جميع المؤجلين دفعة واحدة
+        </button>
+      </div>
+
+      <div class="card manager-section">
+        <div class="section-title">👥 إدارة الطلاب</div>
+        <div id="managerStudentsList" style="display:flex;flex-direction:column;gap:10px"></div>
+      </div>
+
+      <!-- Collapsible Settings -->
+      <div class="manager-section">
+        <div class="settings-toggle" id="settingsToggle" onclick="toggleSettings()">
+          <div class="settings-toggle-title">⚙️ الإعدادات (كلمات المرور والـ PIN)</div>
+          <div class="settings-toggle-icon" id="settingsIcon">▼</div>
+        </div>
+        <div class="settings-content" id="settingsContent">
+          <div class="settings-grid">
+            <div class="form-group">
+              <label class="form-label">كلمة سر المشرف الجديدة</label>
+              <input type="password" class="form-input" id="settingsSupervisorPassword" placeholder="اترك فارغاً لعدم التغيير" autocomplete="new-password">
+            </div>
+            <div class="form-group">
+              <label class="form-label">كلمة سر المدير الجديدة</label>
+              <input type="password" class="form-input" id="settingsManagerPassword" placeholder="اترك فارغاً لعدم التغيير" autocomplete="new-password">
+            </div>
+            <div class="form-group">
+              <label class="form-label">رمز التأكيد (PIN) الجديد</label>
+              <input type="text" class="form-input" id="settingsPin" placeholder="اترك فارغاً لعدم التغيير">
+            </div>
+          </div>
+          <button class="btn btn-gold" id="saveSettingsBtn" style="margin-top:14px;width:100%;justify-content:center">💾 حفظ التغييرات</button>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="modal-overlay" id="modalOverlay">
+  <div class="modal">
+    <div class="modal-header">
+      <div class="modal-title" id="modalTitle">تأكيد</div>
+      <button class="modal-close" onclick="closeModal()">×</button>
+    </div>
+    <div class="modal-body" id="modalBody"></div>
+    <div class="modal-footer" id="modalFooter"></div>
+  </div>
+</div>
+
+<div class="toast-container" id="toastContainer"></div>
+
+<!-- Supabase JS Client -->
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<!-- App Script -->
+<script src="app.js"></script>
+</body>
+</html>
