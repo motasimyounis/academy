@@ -137,7 +137,9 @@ async function cloudAddStudent(student) {
 }
 
 async function cloudDeleteStudent(id) {
-  const { error: hErr } = await supabaseClient.from('session_history').delete().eq('student_id', id);
+  // حذف السجل أولاً ثم الطالب (يعمل حتى بدون CASCADE)
+  const { error: hErr } = await supabaseClient
+    .from('session_history').delete().eq('student_id', id);
   if (hErr) throw hErr;
   const { error } = await supabaseClient.from('students').delete().eq('id', id);
   if (error) throw error;
@@ -154,6 +156,7 @@ async function cloudAddHistory(studentId, type, count, performedBy) {
   });
   if (error) throw error;
 }
+
 async function cloudDeleteHistoryForStudent(studentId) {
   const { error } = await supabaseClient
     .from('session_history')
@@ -279,27 +282,22 @@ async function subtractSession(studentId) {
 
 /**
  * تصفير عداد الطالب:
- * - حذف كل سجل الحصص القديم (session_history) → لا يُحسب أي درس سابق في الإجمالي.
+ * - حذف كل سجل الحصص القديم → لا يُحسب أي درس سابق في الإجمالي.
  * - studied = 0 للجميع.
  * - cumulative_studied = 0 للمؤجل (يبدأ من الصفر تماماً).
- * - cumulative_studied يبقى كما هو للمقدم (لأنه يؤثر على المتبقي من الباقة).
- * - يبقى في السجل فقط حدث "تصفير" واحد للتوثيق.
+ * - cumulative_studied يبقى للمقدم (يؤثر على المتبقي من الباقة).
  */
 async function resetStudent(studentId) {
   const s = state.students.find(x => x.id === studentId);
   if (!s) return;
   try {
-    // 1) حذف كل السجل القديم → لا يُحسب أي درس سابق
     await cloudDeleteHistoryForStudent(studentId);
 
-    // 2) تصفير العدادات
     const updates = { studied: 0 };
     if (s.type === 'deferred') {
       updates.cumulative_studied = 0;
     }
     await cloudUpdateStudent(studentId, updates);
-
-    // 3) إضافة حدث تصفير واحد للتوثيق (لا يؤثر على الإجمالي)
     await cloudAddHistory(studentId, 'reset', 0, 'manager');
 
     await loadAllData();
@@ -309,10 +307,7 @@ async function resetStudent(studentId) {
 }
 
 /**
- * تصفير جميع المؤجلين:
- * - حذف كل سجل الحصص القديم لكل مؤجل.
- * - تصفير studied و cumulative_studied معاً.
- * - إضافة حدث تصفير واحد لكل طالب للتوثيق.
+ * تصفير جميع المؤجلين دفعة واحدة
  */
 async function resetAllDeferred() {
   const deferred = state.students.filter(s => s.type === 'deferred');
@@ -449,40 +444,44 @@ function render() {
 }
 
 /* ============================================
-   HANDLERS
+   HANDLERS — إضافة حصة واحدة بدون PIN مرة واحدة يومياً
 ============================================ */
+const DAILY_ADD_KEY = 'academy_daily_add_';
 
-/**
- * إضافة حصة واحدة:
- * - المرة الأولى بدون PIN.
- * - بعد ذلك (في نفس الجلسة) كل إضافة تحتاج PIN.
- * يعتمد على متغير داخلي لكل طالب يُحفظ في الجلسة فقط (sessionStorage).
- */
-const SESSION_ADD_KEY = 'academy_added_once_';
-function hasAddedOnceThisSession(studentId) {
-  try { return sessionStorage.getItem(SESSION_ADD_KEY + studentId) === '1'; }
-  catch (e) { return false; }
+function todayString() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
 }
-function markAddedOnceThisSession(studentId) {
-  try { sessionStorage.setItem(SESSION_ADD_KEY + studentId, '1'); }
-  catch (e) {}
+
+function hasAddedToday(studentId) {
+  try {
+    return localStorage.getItem(DAILY_ADD_KEY + studentId) === todayString();
+  } catch (e) { return false; }
+}
+function markAddedToday(studentId) {
+  try {
+    localStorage.setItem(DAILY_ADD_KEY + studentId, todayString());
+  } catch (e) {}
 }
 
 async function onAddOne(id) {
   const s = state.students.find(x => x.id === id);
   if (!s) return;
 
-  // أول مرة في هذه الجلسة → بدون PIN
-  if (!hasAddedOnceThisSession(id)) {
+  // أول إضافة اليوم → بدون PIN
+  if (!hasAddedToday(id)) {
     await addSessions(id, 1);
-    markAddedOnceThisSession(id);
+    markAddedToday(id);
     return;
   }
 
-  // بعد ذلك → نطلب PIN
+  // إضافات أخرى في نفس اليوم → PIN
   const ok = await promptPin({
     title: '➕ إضافة حصة',
-    message: `لقد أضفت حصة لهذا الطالب سابقاً.\nأدخل رمز التأكيد لإضافة حصة أخرى لـ: ${s.name}`,
+    message: `تمت إضافة حصة لهذا الطالب اليوم بالفعل.\nلإضافة حصة أخرى لـ: ${s.name}\nأدخل رمز التأكيد.`,
     confirmText: 'إضافة'
   });
   if (ok === true) await addSessions(id, 1);
@@ -545,15 +544,23 @@ async function onResetAllDeferred() {
   });
   if (ok === true) resetAllDeferred();
 }
-async function onResetAllDeferred() {
-  const deferred = state.students.filter(s => s.type === 'deferred');
-  if (!deferred.length) { toast('لا يوجد طلاب مؤجلون', 'info'); return; }
+
+async function onDeleteStudent(id) {
+  const s = state.students.find(x => x.id === id);
+  if (!s) return;
   const ok = await promptPin({
-    title: '🔄 تصفير جميع المؤجلين',
-    message: `سيتم تصفير عدادات ${deferred.length} طالب مؤجل (بما فيها إجمالي الحصص السابقة). لا يمكن التراجع.`,
-    confirmText: 'تصفير الكل'
+    title: '🗑️ حذف طالب',
+    message: `سيتم حذف الطالب نهائياً: ${s.name}\nلا يمكن التراجع عن هذا الإجراء.`,
+    confirmText: 'حذف'
   });
-  if (ok === true) resetAllDeferred();
+  if (ok === true) {
+    try {
+      await cloudDeleteStudent(id);
+      await loadAllData();
+      render();
+      toast('تم حذف الطالب', 'success');
+    } catch (e) { console.error(e); toast('حدث خطأ في الحذف', 'error'); }
+  }
 }
 
 /* ============================================
