@@ -135,7 +135,7 @@ body{
 .stat-chip .stat-num{font-weight:800;color:var(--emerald);font-size:.9rem}
 .stat-chip.gold .stat-num{color:var(--gold)}
 
-.student-actions{display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:5px;margin-top:auto}
+.student-actions{display:grid;grid-template-columns:1fr 1fr auto;gap:5px;margin-top:auto}
 .action-btn{border:none;border-radius:7px;padding:8px 4px;font-family:inherit;
   font-weight:700;font-size:.75rem;cursor:pointer;transition:all .15s;
   display:flex;align-items:center;justify-content:center;min-height:34px}
@@ -143,9 +143,6 @@ body{
 .action-btn.add{background:rgba(16,185,129,.15);color:var(--emerald);
   border:1px solid rgba(16,185,129,.3)}
 .action-btn.add:hover{background:rgba(16,185,129,.3)}
-.action-btn.add-more{background:rgba(20,184,166,.12);color:var(--turquoise);
-  border:1px solid rgba(20,184,166,.3);font-size:.7rem}
-.action-btn.add-more:hover{background:rgba(20,184,166,.25)}
 .action-btn.sub{background:rgba(239,68,68,.12);color:var(--danger);
   border:1px solid rgba(239,68,68,.3)}
 .action-btn.sub:hover{background:rgba(239,68,68,.25)}
@@ -263,6 +260,5 @@ body{
   .stats-value{font-size:2rem}
   .student-name{font-size:.85rem}
   .action-btn{padding:7px 2px;min-height:32px;font-size:.7rem}
-  .action-btn.add-more{font-size:.65rem}
   .role-title{font-size:1.5rem}
 }

@@ -1,6 +1,5 @@
 /* ============================================
    ⚠️ SUPABASE CONFIGURATION
-   استبدل هذه القيم بقيم مشروعك من Supabase Dashboard
 ============================================ */
 const SUPABASE_URL = 'https://jlfiiuaxbskoddsmnfpf.supabase.co';
 const SUPABASE_ANON_KEY = 'sb_publishable_lA6nVTn8ulad_JDcSkhMtg_9MqDb3Mm';
@@ -155,6 +154,13 @@ async function cloudAddHistory(studentId, type, count, performedBy) {
   });
   if (error) throw error;
 }
+async function cloudDeleteHistoryForStudent(studentId) {
+  const { error } = await supabaseClient
+    .from('session_history')
+    .delete()
+    .eq('student_id', studentId);
+  if (error) throw error;
+}
 
 /* ============================================
    MODAL
@@ -200,50 +206,6 @@ function promptPin({ title, message, confirmText = 'تأكيد' }) {
         document.getElementById('pinInput').value = '';
         document.getElementById('pinInput').focus();
       }
-    };
-  });
-}
-
-function promptPinWithCount({ title, message }) {
-  return new Promise(resolve => {
-    modalResolver = resolve;
-    openModal({
-      title,
-      body: `
-        <div class="form-hint">${escapeHtml(message || '')}</div>
-        <div class="form-group">
-          <label class="form-label">عدد الحصص</label>
-          <input type="number" class="form-input" id="countInput" min="1" value="2" inputmode="numeric">
-        </div>
-        <div class="form-group">
-          <label class="form-label">رمز التأكيد</label>
-          <input type="password" inputmode="numeric" class="form-input" id="pinInput" placeholder="••••">
-        </div>
-        <div class="form-hint" id="pinError" style="color:var(--danger)"></div>`,
-      footer: `
-        <button class="btn btn-outline" onclick="closeModal()">إلغاء</button>
-        <button class="btn btn-primary" id="pinConfirmBtn">تأكيد</button>`
-    });
-    setTimeout(() => {
-      const ci = document.getElementById('countInput');
-      if (ci) ci.focus();
-      const pi = document.getElementById('pinInput');
-      if (pi) pi.onkeydown = (e) => { if (e.key === 'Enter') document.getElementById('pinConfirmBtn').click(); };
-    }, 50);
-    document.getElementById('pinConfirmBtn').onclick = () => {
-      const count = parseInt(document.getElementById('countInput').value, 10);
-      const pin = document.getElementById('pinInput').value.trim();
-      if (!count || count < 1) {
-        document.getElementById('pinError').textContent = 'أدخل عدداً صحيحاً للحصص';
-        return;
-      }
-      if (pin !== state.settings.pin) {
-        document.getElementById('pinError').textContent = 'رمز غير صحيح';
-        document.getElementById('pinInput').value = '';
-        document.getElementById('pinInput').focus();
-        return;
-      }
-      closeModal({ count });
     };
   });
 }
@@ -315,29 +277,55 @@ async function subtractSession(studentId) {
   } catch (e) { console.error(e); toast('حدث خطأ في الحفظ', 'error'); }
 }
 
+/**
+ * تصفير عداد الطالب:
+ * - حذف كل سجل الحصص القديم (session_history) → لا يُحسب أي درس سابق في الإجمالي.
+ * - studied = 0 للجميع.
+ * - cumulative_studied = 0 للمؤجل (يبدأ من الصفر تماماً).
+ * - cumulative_studied يبقى كما هو للمقدم (لأنه يؤثر على المتبقي من الباقة).
+ * - يبقى في السجل فقط حدث "تصفير" واحد للتوثيق.
+ */
 async function resetStudent(studentId) {
   const s = state.students.find(x => x.id === studentId);
   if (!s) return;
   try {
-    await cloudUpdateStudent(studentId, { studied: 0 });
+    // 1) حذف كل السجل القديم → لا يُحسب أي درس سابق
+    await cloudDeleteHistoryForStudent(studentId);
+
+    // 2) تصفير العدادات
+    const updates = { studied: 0 };
+    if (s.type === 'deferred') {
+      updates.cumulative_studied = 0;
+    }
+    await cloudUpdateStudent(studentId, updates);
+
+    // 3) إضافة حدث تصفير واحد للتوثيق (لا يؤثر على الإجمالي)
     await cloudAddHistory(studentId, 'reset', 0, 'manager');
+
     await loadAllData();
     render();
-    toast(`تم تصفير عداد ${s.name}`, 'success');
+    toast(`تم تصفير عداد ${s.name} بالكامل`, 'success');
   } catch (e) { console.error(e); toast('حدث خطأ في الحفظ', 'error'); }
 }
 
+/**
+ * تصفير جميع المؤجلين:
+ * - حذف كل سجل الحصص القديم لكل مؤجل.
+ * - تصفير studied و cumulative_studied معاً.
+ * - إضافة حدث تصفير واحد لكل طالب للتوثيق.
+ */
 async function resetAllDeferred() {
-  const deferred = state.students.filter(s => s.type === 'deferred' && (s.studied || 0) > 0);
-  if (!deferred.length) { toast('لا يوجد طلاب مؤجلون لديهم حصص', 'info'); return; }
+  const deferred = state.students.filter(s => s.type === 'deferred');
+  if (!deferred.length) { toast('لا يوجد طلاب مؤجلون', 'info'); return; }
   try {
     for (const s of deferred) {
-      await cloudUpdateStudent(s.id, { studied: 0 });
+      await cloudDeleteHistoryForStudent(s.id);
+      await cloudUpdateStudent(s.id, { studied: 0, cumulative_studied: 0 });
       await cloudAddHistory(s.id, 'reset', 0, 'manager');
     }
     await loadAllData();
     render();
-    toast(`تم تصفير ${deferred.length} طالب مؤجل`, 'success');
+    toast(`تم تصفير ${deferred.length} طالب مؤجل بالكامل`, 'success');
   } catch (e) { console.error(e); toast('حدث خطأ في الحفظ', 'error'); }
 }
 
@@ -399,7 +387,6 @@ function studentCardHtml(s) {
       <div class="student-stats">${stats}</div>
       <div class="student-actions">
         <button class="action-btn add" onclick="onAddOne('${s.id}')" title="إضافة حصة واحدة">+1</button>
-        <button class="action-btn add-more" onclick="onAddMore('${s.id}')" title="إضافة أكثر من حصة (PIN)">+ أكثر</button>
         <button class="action-btn sub" onclick="onSubtract('${s.id}')" title="إنقاص حصة (PIN)">−</button>
         <button class="action-btn history" onclick="onHistory('${s.id}')" title="سجل الحصص">📋</button>
       </div>
@@ -464,14 +451,41 @@ function render() {
 /* ============================================
    HANDLERS
 ============================================ */
-function onAddOne(id) { addSessions(id, 1); }
 
-async function onAddMore(id) {
-  const res = await promptPinWithCount({
-    title: '➕ إضافة أكثر من حصة',
-    message: 'أدخل عدد الحصص المراد إضافتها، ثم رمز التأكيد.'
+/**
+ * إضافة حصة واحدة:
+ * - المرة الأولى بدون PIN.
+ * - بعد ذلك (في نفس الجلسة) كل إضافة تحتاج PIN.
+ * يعتمد على متغير داخلي لكل طالب يُحفظ في الجلسة فقط (sessionStorage).
+ */
+const SESSION_ADD_KEY = 'academy_added_once_';
+function hasAddedOnceThisSession(studentId) {
+  try { return sessionStorage.getItem(SESSION_ADD_KEY + studentId) === '1'; }
+  catch (e) { return false; }
+}
+function markAddedOnceThisSession(studentId) {
+  try { sessionStorage.setItem(SESSION_ADD_KEY + studentId, '1'); }
+  catch (e) {}
+}
+
+async function onAddOne(id) {
+  const s = state.students.find(x => x.id === id);
+  if (!s) return;
+
+  // أول مرة في هذه الجلسة → بدون PIN
+  if (!hasAddedOnceThisSession(id)) {
+    await addSessions(id, 1);
+    markAddedOnceThisSession(id);
+    return;
+  }
+
+  // بعد ذلك → نطلب PIN
+  const ok = await promptPin({
+    title: '➕ إضافة حصة',
+    message: `لقد أضفت حصة لهذا الطالب سابقاً.\nأدخل رمز التأكيد لإضافة حصة أخرى لـ: ${s.name}`,
+    confirmText: 'إضافة'
   });
-  if (res && res.count) addSessions(id, res.count);
+  if (ok === true) await addSessions(id, 1);
 }
 
 async function onSubtract(id) {
@@ -511,29 +525,14 @@ function onHistory(id) {
 async function onResetOne(id) {
   const s = state.students.find(x => x.id === id);
   if (!s) return;
-  const msg = s.type === 'prepaid'
-    ? `سيتم تصفير عداد الحصص المدروسة للطالب: ${s.name}. الحصص المتبقية من الباقة لن تتأثر.`
-    : `سيتم تصفير عداد الحصص المدروسة للطالب: ${s.name}.`;
+  let msg;
+  if (s.type === 'prepaid') {
+    msg = `سيتم تصفير عداد الحصص المدروسة للطالب: ${s.name}.\n⚠️ سيتم حذف سجل الحصص السابق من الإجمالي الشهري.\nملاحظة: الحصص المتبقية من الباقة لن تتأثر.`;
+  } else {
+    msg = `سيتم تصفير جميع حصص الطالب: ${s.name}\n⚠️ سيُحذف سجل الحصص القديم نهائياً، ولن يُحسب أي درس سابق في الإجمالي.`;
+  }
   const ok = await promptPin({ title: '🔄 تصفير عداد طالب', message: msg, confirmText: 'تصفير' });
   if (ok === true) resetStudent(id);
-}
-
-async function onDeleteStudent(id) {
-  const s = state.students.find(x => x.id === id);
-  if (!s) return;
-  const ok = await promptPin({
-    title: '🗑️ حذف طالب',
-    message: `سيتم حذف الطالب نهائياً: ${s.name}\nلا يمكن التراجع عن هذا الإجراء.`,
-    confirmText: 'حذف'
-  });
-  if (ok === true) {
-    try {
-      await cloudDeleteStudent(id);
-      await loadAllData();
-      render();
-      toast('تم حذف الطالب', 'success');
-    } catch (e) { console.error(e); toast('حدث خطأ في الحذف', 'error'); }
-  }
 }
 
 async function onResetAllDeferred() {
@@ -541,7 +540,17 @@ async function onResetAllDeferred() {
   if (!deferred.length) { toast('لا يوجد طلاب مؤجلون', 'info'); return; }
   const ok = await promptPin({
     title: '🔄 تصفير جميع المؤجلين',
-    message: `سيتم تصفير عدادات ${deferred.length} طالب مؤجل. لا يمكن التراجع.`,
+    message: `سيتم تصفير عدادات ${deferred.length} طالب مؤجل.\n⚠️ سيُحذف سجل الحصص القديم نهائياً، ولن يُحسب أي درس سابق في الإجمالي.\nلا يمكن التراجع.`,
+    confirmText: 'تصفير الكل'
+  });
+  if (ok === true) resetAllDeferred();
+}
+async function onResetAllDeferred() {
+  const deferred = state.students.filter(s => s.type === 'deferred');
+  if (!deferred.length) { toast('لا يوجد طلاب مؤجلون', 'info'); return; }
+  const ok = await promptPin({
+    title: '🔄 تصفير جميع المؤجلين',
+    message: `سيتم تصفير عدادات ${deferred.length} طالب مؤجل (بما فيها إجمالي الحصص السابقة). لا يمكن التراجع.`,
     confirmText: 'تصفير الكل'
   });
   if (ok === true) resetAllDeferred();
