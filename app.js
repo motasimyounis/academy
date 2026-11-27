@@ -281,11 +281,12 @@ async function subtractSession(studentId) {
 }
 
 /**
- * تصفير عداد الطالب:
+ * تصفير عداد الطالب — يرجع للحالة الأصلية:
  * - حذف كل سجل الحصص القديم → لا يُحسب أي درس سابق في الإجمالي.
  * - studied = 0 للجميع.
- * - cumulative_studied = 0 للمؤجل (يبدأ من الصفر تماماً).
- * - cumulative_studied يبقى للمقدم (يؤثر على المتبقي من الباقة).
+ * - cumulative_studied = 0 للجميع (مقدم ومؤجل).
+ * - total_paid يبقى كما هو (باقة المقدم لا تتأثر).
+ * - يبقى حدث تصفير واحد للتوثيق.
  */
 async function resetStudent(studentId) {
   const s = state.students.find(x => x.id === studentId);
@@ -293,34 +294,22 @@ async function resetStudent(studentId) {
   try {
     await cloudDeleteHistoryForStudent(studentId);
 
-    const updates = { studied: 0 };
-    if (s.type === 'deferred') {
-      updates.cumulative_studied = 0;
-    }
-    await cloudUpdateStudent(studentId, updates);
+    // تصفير العدادات للجميع (مقدم ومؤجل)
+    await cloudUpdateStudent(studentId, {
+      studied: 0,
+      cumulative_studied: 0
+    });
+
     await cloudAddHistory(studentId, 'reset', 0, 'manager');
 
     await loadAllData();
     render();
-    toast(`تم تصفير عداد ${s.name} بالكامل`, 'success');
-  } catch (e) { console.error(e); toast('حدث خطأ في الحفظ', 'error'); }
-}
 
-/**
- * تصفير جميع المؤجلين دفعة واحدة
- */
-async function resetAllDeferred() {
-  const deferred = state.students.filter(s => s.type === 'deferred');
-  if (!deferred.length) { toast('لا يوجد طلاب مؤجلون', 'info'); return; }
-  try {
-    for (const s of deferred) {
-      await cloudDeleteHistoryForStudent(s.id);
-      await cloudUpdateStudent(s.id, { studied: 0, cumulative_studied: 0 });
-      await cloudAddHistory(s.id, 'reset', 0, 'manager');
+    if (s.type === 'prepaid') {
+      toast(`تم تصفير ${s.name} — عاد إلى باقته الأصلية (${nf(s.totalPaid)} حصة)`, 'success');
+    } else {
+      toast(`تم تصفير عداد ${s.name} بالكامل`, 'success');
     }
-    await loadAllData();
-    render();
-    toast(`تم تصفير ${deferred.length} طالب مؤجل بالكامل`, 'success');
   } catch (e) { console.error(e); toast('حدث خطأ في الحفظ', 'error'); }
 }
 
@@ -526,9 +515,13 @@ async function onResetOne(id) {
   if (!s) return;
   let msg;
   if (s.type === 'prepaid') {
-    msg = `سيتم تصفير عداد الحصص المدروسة للطالب: ${s.name}.\n⚠️ سيتم حذف سجل الحصص السابق من الإجمالي الشهري.\nملاحظة: الحصص المتبقية من الباقة لن تتأثر.`;
+    msg = `سيتم تصفير عداد الطالب: ${s.name}\n\n` +
+          `🔄 سيعود إلى باقته الأصلية: ${nf(s.totalPaid)} حصة متبقية.\n` +
+          `⚠️ سيُحذف سجل الحصص القديم من الإجمالي الشهري.\n` +
+          `(الباقة المدفوعة لن تتأثر)`;
   } else {
-    msg = `سيتم تصفير جميع حصص الطالب: ${s.name}\n⚠️ سيُحذف سجل الحصص القديم نهائياً، ولن يُحسب أي درس سابق في الإجمالي.`;
+    msg = `سيتم تصفير جميع حصص الطالب: ${s.name}\n` +
+          `⚠️ سيُحذف سجل الحصص القديم نهائياً، ولن يُحسب أي درس سابق في الإجمالي.`;
   }
   const ok = await promptPin({ title: '🔄 تصفير عداد طالب', message: msg, confirmText: 'تصفير' });
   if (ok === true) resetStudent(id);
