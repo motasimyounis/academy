@@ -23,12 +23,9 @@ const uid = () => 's_' + Date.now().toString(36) + Math.random().toString(36).sl
 const now = () => Date.now();
 const nf = (n) => (Number(n) || 0).toLocaleString('ar-EG');
 
-function isThisMonth(ts) {
-  const d = new Date(ts), n = new Date();
-  return d.getMonth() === n.getMonth() && d.getFullYear() === n.getFullYear();
-}
 function formatDateTime(ts) {
-  const d = new Date(ts);
+  const d = new Date(Number(ts));
+  if (isNaN(d.getTime())) return '—';
   return d.toLocaleDateString('ar-EG', { year:'numeric', month:'2-digit', day:'2-digit' })
     + ' - ' + d.toLocaleTimeString('ar-EG', { hour:'2-digit', minute:'2-digit' });
 }
@@ -51,23 +48,32 @@ function toast(msg, type='info') {
   }, 2800);
 }
 
-function monthlyNetForStudent(s) {
-  let net = 0;
-  (s.history || []).forEach(h => {
-    if (!isThisMonth(h.ts)) return;
-    if (h.type === 'add') net += (h.count || 1);
-    else if (h.type === 'subtract') net -= (h.count || 1);
-  });
-  return Math.max(0, net);
+/* ============================================
+   CALCULATIONS — بدون قيد الشهر
+============================================ */
+
+// عدد الحصص المدروسة الحالية للطالب (منذ آخر تصفير)
+function getStudiedForStudent(s) {
+  return Math.max(0, Number(s.studied) || 0);
 }
+
+// الإجمالي الكلي = مجموع studied لكل الطلاب
 function getMonthlyTotal() {
-  return state.students.reduce((sum, s) => sum + monthlyNetForStudent(s), 0);
+  return state.students.reduce((sum, s) => sum + getStudiedForStudent(s), 0);
 }
+
+// مستحقات طالب مؤجل = studied × price
+function getStudentOwed(s) {
+  if (s.type !== 'deferred') return 0;
+  return getStudiedForStudent(s) * (Number(s.price) || 0);
+}
+
+// إجمالي المستحقات = مجموع مستحقات المؤجلين فقط
 function getTotalRevenue() {
   let total = 0, deferredCount = 0;
   state.students.forEach(s => {
     if (s.type === 'deferred') {
-      total += monthlyNetForStudent(s) * (s.price || 0);
+      total += getStudentOwed(s);
       deferredCount++;
     }
   });
@@ -90,7 +96,10 @@ async function loadAllData() {
   (historyRows || []).forEach(h => {
     if (!historyMap[h.student_id]) historyMap[h.student_id] = [];
     historyMap[h.student_id].push({
-      ts: Number(h.ts), type: h.type, count: h.count || 0, by: h.performed_by || ''
+      ts: Number(h.ts) || 0,
+      type: h.type,
+      count: Number(h.count) || 0,
+      by: h.performed_by || ''
     });
   });
 
@@ -137,7 +146,6 @@ async function cloudAddStudent(student) {
 }
 
 async function cloudDeleteStudent(id) {
-  // حذف السجل أولاً ثم الطالب (يعمل حتى بدون CASCADE)
   const { error: hErr } = await supabaseClient
     .from('session_history').delete().eq('student_id', id);
   if (hErr) throw hErr;
@@ -152,7 +160,11 @@ async function cloudUpdateStudent(id, updates) {
 
 async function cloudAddHistory(studentId, type, count, performedBy) {
   const { error } = await supabaseClient.from('session_history').insert({
-    student_id: studentId, ts: now(), type, count, performed_by: performedBy
+    student_id: studentId,
+    ts: Date.now(),
+    type,
+    count: Number(count) || 0,
+    performed_by: performedBy
   });
   if (error) throw error;
 }
@@ -253,53 +265,53 @@ async function addSessions(studentId, count) {
   const s = state.students.find(x => x.id === studentId);
   if (!s) return;
   try {
-    await cloudUpdateStudent(studentId, {
-      studied: (s.studied || 0) + count,
-      cumulative_studied: (s.cumulativeStudied || 0) + count
-    });
     await cloudAddHistory(studentId, 'add', count, state.auth.role || 'unknown');
+    await cloudUpdateStudent(studentId, {
+      studied: (Number(s.studied) || 0) + count,
+      cumulative_studied: (Number(s.cumulativeStudied) || 0) + count
+    });
     await loadAllData();
     render();
     toast(`تمت إضافة ${count} حصة إلى ${s.name}`, 'success');
-  } catch (e) { console.error(e); toast('حدث خطأ في الحفظ', 'error'); }
+  } catch (e) {
+    console.error(e);
+    toast('حدث خطأ في الحفظ', 'error');
+    try { await loadAllData(); render(); } catch (_) {}
+  }
 }
 
 async function subtractSession(studentId) {
   const s = state.students.find(x => x.id === studentId);
   if (!s) return;
-  if ((s.studied || 0) <= 0) { toast('لا توجد حصص لإنقاصها', 'error'); return; }
+  if ((Number(s.studied) || 0) <= 0) { toast('لا توجد حصص لإنقاصها', 'error'); return; }
   try {
-    await cloudUpdateStudent(studentId, {
-      studied: s.studied - 1,
-      cumulative_studied: Math.max(0, (s.cumulativeStudied || 0) - 1)
-    });
     await cloudAddHistory(studentId, 'subtract', 1, state.auth.role || 'unknown');
+    await cloudUpdateStudent(studentId, {
+      studied: (Number(s.studied) || 0) - 1,
+      cumulative_studied: Math.max(0, (Number(s.cumulativeStudied) || 0) - 1)
+    });
     await loadAllData();
     render();
     toast(`تم إنقاص حصة من ${s.name}`, 'info');
-  } catch (e) { console.error(e); toast('حدث خطأ في الحفظ', 'error'); }
+  } catch (e) {
+    console.error(e);
+    toast('حدث خطأ في الحفظ', 'error');
+    try { await loadAllData(); render(); } catch (_) {}
+  }
 }
 
 /**
  * تصفير عداد الطالب — يرجع للحالة الأصلية:
- * - حذف كل سجل الحصص القديم → لا يُحسب أي درس سابق في الإجمالي.
- * - studied = 0 للجميع.
- * - cumulative_studied = 0 للجميع (مقدم ومؤجل).
+ * - حذف كل سجل الحصص القديم.
+ * - studied = 0 و cumulative_studied = 0 للجميع.
  * - total_paid يبقى كما هو (باقة المقدم لا تتأثر).
- * - يبقى حدث تصفير واحد للتوثيق.
  */
 async function resetStudent(studentId) {
   const s = state.students.find(x => x.id === studentId);
   if (!s) return;
   try {
     await cloudDeleteHistoryForStudent(studentId);
-
-    // تصفير العدادات للجميع (مقدم ومؤجل)
-    await cloudUpdateStudent(studentId, {
-      studied: 0,
-      cumulative_studied: 0
-    });
-
+    await cloudUpdateStudent(studentId, { studied: 0, cumulative_studied: 0 });
     await cloudAddHistory(studentId, 'reset', 0, 'manager');
 
     await loadAllData();
@@ -310,6 +322,21 @@ async function resetStudent(studentId) {
     } else {
       toast(`تم تصفير عداد ${s.name} بالكامل`, 'success');
     }
+  } catch (e) { console.error(e); toast('حدث خطأ في الحفظ', 'error'); }
+}
+
+async function resetAllDeferred() {
+  const deferred = state.students.filter(s => s.type === 'deferred');
+  if (!deferred.length) { toast('لا يوجد طلاب مؤجلون', 'info'); return; }
+  try {
+    for (const s of deferred) {
+      await cloudDeleteHistoryForStudent(s.id);
+      await cloudUpdateStudent(s.id, { studied: 0, cumulative_studied: 0 });
+      await cloudAddHistory(s.id, 'reset', 0, 'manager');
+    }
+    await loadAllData();
+    render();
+    toast(`تم تصفير ${deferred.length} طالب مؤجل بالكامل`, 'success');
   } catch (e) { console.error(e); toast('حدث خطأ في الحفظ', 'error'); }
 }
 
@@ -355,10 +382,10 @@ function renderAdmin() {
 }
 
 function studentCardHtml(s) {
-  const studied = s.studied || 0;
+  const studied = getStudiedForStudent(s);
   let stats = `<span class="stat-chip">درست: <span class="stat-num">${nf(studied)}</span></span>`;
   if (s.type === 'prepaid') {
-    const remaining = Math.max(0, (s.totalPaid || 0) - (s.cumulativeStudied || 0));
+    const remaining = Math.max(0, (Number(s.totalPaid) || 0) - (Number(s.cumulativeStudied) || 0));
     stats += `<span class="stat-chip gold">متبقي: <span class="stat-num">${nf(remaining)}</span></span>`;
   }
   const typeLabel = s.type === 'prepaid' ? 'مقدم' : 'مؤجل';
@@ -382,7 +409,7 @@ function renderManager() {
   const rev = getTotalRevenue();
   document.getElementById('managerTotalRevenue').textContent = nf(rev.total) + ' ر.س';
   document.getElementById('managerRevenueBreakdown').textContent =
-    `محسوبة من ${rev.deferredCount} طالب مؤجل • (الحصص المدروسة هذه الفترة × سعر الحصة)`;
+    `محسوبة من ${rev.deferredCount} طالب مؤجل • (الحصص المدروسة الحالية × سعر الحصة)`;
 
   const list = document.getElementById('managerStudentsList');
   if (!state.students.length) {
@@ -394,20 +421,20 @@ function renderManager() {
 }
 
 function managerStudentRowHtml(s) {
-  const studied = s.studied || 0;
-  const cumulative = s.cumulativeStudied || 0;
-  const price = s.price || 0;
+  const studied = getStudiedForStudent(s);
+  const cumulative = Number(s.cumulativeStudied) || 0;
+  const price = Number(s.price) || 0;
   let details = `<span>النوع: <strong>${s.type === 'prepaid' ? 'مقدم' : 'مؤجل'}</strong></span>`;
-  details += `<span>درس هذه الفترة: <strong>${nf(studied)}</strong></span>`;
+  details += `<span>درس حالياً: <strong>${nf(studied)}</strong></span>`;
   details += `<span>درس إجمالاً: <strong>${nf(cumulative)}</strong></span>`;
   details += `<span>سعر الحصة: <strong>${nf(price)}ر.س</strong></span>`;
   if (s.type === 'prepaid') {
-    const remaining = Math.max(0, (s.totalPaid || 0) - cumulative);
+    const remaining = Math.max(0, (Number(s.totalPaid) || 0) - cumulative);
     details += `<span>مدفوع مقدماً: <strong>${nf(s.totalPaid || 0)}</strong></span>`;
     details += `<span>متبقي: <strong style="color:var(--emerald)">${nf(remaining)}</strong></span>`;
   } else {
-    const owed = monthlyNetForStudent(s) * price;
-    details += `<span>مستحق (هذه الفترة): <strong style="color:var(--gold)">${nf(owed)}ر.س</strong></span>`;
+    const owed = getStudentOwed(s);
+    details += `<span>مستحق: <strong style="color:var(--gold)">${nf(owed)}ر.س</strong></span>`;
   }
   if (s.phone) details += `<span>📞 ${escapeHtml(s.phone)}</span>`;
 
@@ -460,14 +487,12 @@ async function onAddOne(id) {
   const s = state.students.find(x => x.id === id);
   if (!s) return;
 
-  // أول إضافة اليوم → بدون PIN
   if (!hasAddedToday(id)) {
     await addSessions(id, 1);
     markAddedToday(id);
     return;
   }
 
-  // إضافات أخرى في نفس اليوم → PIN
   const ok = await promptPin({
     title: '➕ إضافة حصة',
     message: `تمت إضافة حصة لهذا الطالب اليوم بالفعل.\nلإضافة حصة أخرى لـ: ${s.name}\nأدخل رمز التأكيد.`,
@@ -479,7 +504,7 @@ async function onAddOne(id) {
 async function onSubtract(id) {
   const s = state.students.find(x => x.id === id);
   if (!s) return;
-  if ((s.studied || 0) <= 0) { toast('لا توجد حصص لإنقاصها', 'error'); return; }
+  if ((Number(s.studied) || 0) <= 0) { toast('لا توجد حصص لإنقاصها', 'error'); return; }
   const ok = await promptPin({
     title: '➖ إنقاص حصة',
     message: `سيتم إنقاص حصة واحدة من: ${s.name}`,
@@ -491,7 +516,7 @@ async function onSubtract(id) {
 function onHistory(id) {
   const s = state.students.find(x => x.id === id);
   if (!s) return;
-  const history = (s.history || []).slice().sort((a, b) => b.ts - a.ts);
+  const history = (s.history || []).slice().sort((a, b) => Number(b.ts) - Number(a.ts));
   const body = history.length === 0
     ? `<div class="empty-state" style="padding:20px"><div class="emoji">📋</div><div>لا يوجد سجل بعد.</div></div>`
     : `<div class="history-list">${history.map(h => {
@@ -517,7 +542,7 @@ async function onResetOne(id) {
   if (s.type === 'prepaid') {
     msg = `سيتم تصفير عداد الطالب: ${s.name}\n\n` +
           `🔄 سيعود إلى باقته الأصلية: ${nf(s.totalPaid)} حصة متبقية.\n` +
-          `⚠️ سيُحذف سجل الحصص القديم من الإجمالي الشهري.\n` +
+          `⚠️ سيُحذف سجل الحصص القديم.\n` +
           `(الباقة المدفوعة لن تتأثر)`;
   } else {
     msg = `سيتم تصفير جميع حصص الطالب: ${s.name}\n` +
@@ -688,7 +713,6 @@ document.getElementById('modalOverlay').addEventListener('click', (e) => {
 });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
 
-// Filter tabs
 document.getElementById('filterTabs').addEventListener('click', (e) => {
   const btn = e.target.closest('.filter-tab');
   if (!btn) return;
